@@ -26,7 +26,7 @@ pupa('The mobile number of {name} is {phone.mobile}', {
 pupa('I like {0} and {1}', ['🦄', '🐮']);
 //=> 'I like 🦄 and 🐮'
 
-// Double braces encodes the HTML entities to avoid code injection.
+// Double braces HTML-escape values.
 pupa('I like {{0}} and {{1}}', ['<br>🦄</br>', '<i>🐮</i>']);
 //=> 'I like &lt;br&gt;🦄&lt;/br&gt; and &lt;i&gt;🐮&lt;/i&gt;'
 
@@ -56,6 +56,10 @@ Type: `string`
 
 Text with placeholders for `data` properties. Supports filter syntax: `{key | filter1 | filter2}`.
 
+Placeholders are evaluated once, from left to right. Braces in substituted values stay literal. Use trusted templates when rendering HTML. Double braces escape values for HTML text and ordinary quoted attributes such as `title`.
+
+A double-braced placeholder needs both closing braces. An incomplete one stays literal.
+
 Use `\{` and `\}` to include literal braces in the output.
 
 #### data
@@ -63,6 +67,8 @@ Use `\{` and `\}` to include literal braces in the output.
 Type: `object | unknown[]`
 
 Data to interpolate into `template`.
+
+Property lookups include inherited properties and can invoke getters. When templates come from users, supply only the data those users are allowed to read.
 
 The keys should be a valid JS identifier or number (`a-z`, `A-Z`, `0-9`).
 
@@ -77,20 +83,20 @@ Type: `object`
 Type: `boolean`\
 Default: `false`
 
-By default, throws a `MissingValueError` when a placeholder resolves to `undefined`. When `true`, ignores missing values and leaves the placeholder as-is.
+By default, a placeholder that resolves to `undefined` throws a `MissingValueError`, and a missing filter throws a `MissingFilterError`. Set `ignoreMissing` to `true` to keep the original placeholder in either case.
 
 ##### transform
 
 Type: `function` (default: `({value}) => value`)
 
-Transform function called for each interpolation. If it returns `undefined`, behavior depends on the `ignoreMissing` option. Otherwise, the returned value is converted to a string (and HTML-escaped when using double braces).
+The transform runs after the filters and can supply a value for a missing property. A missing filter ends evaluation before the transform. If the transform returns `undefined`, behavior depends on `ignoreMissing`. Other results become strings and are HTML-escaped when using double braces.
 
 ##### filters
 
 Type: `object`\
 Default: `{}`
 
-Filters to apply to values.
+Register filters as own properties of this object. Filter names are still looked up when the input is `undefined`. A filter runs only when it receives a defined value.
 
 Filters can be chained using the pipe syntax: `{name | uppercase | reverse}`.
 

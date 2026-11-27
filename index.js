@@ -16,69 +16,70 @@ export class MissingFilterError extends Error {
 	}
 }
 
+// Capture the key and its optional filter chain. Each brace form has one capture group.
+// Matches: {key} or {key | filter} or {{key | filter1 | filter2}}
+const identifierStartPattern = '[a-z$_]';
+const keyPattern = String.raw`(?:\d+|${identifierStartPattern}[\w\-.$\\]*)`;
+const filterPattern = String.raw`(?:\|\s*${identifierStartPattern}[\w$]*\s*)*`;
+// A closing brace immediately after a backslash belongs to a literal brace escape.
+const keyWithFiltersPattern = String.raw`(${keyPattern}\s*${filterPattern})(?<!\\)`;
+
+// Match both brace forms in one pass so substituted values stay literal. Braces and pipes delimit tokens, so a failed match cannot scan into the next placeholder or repartition a filter chain.
+// Match literal brace escapes directly, leaving private-use characters in template text and values untouched.
+const templatePattern = new RegExp(String.raw`\\([{}])|{{${keyWithFiltersPattern}}}?|{${keyWithFiltersPattern}}`, 'gi');
+
+const unescapedDotPattern = /(?<!\\)\./;
+const escapedDotPattern = /\\\./g;
+
 export default function pupa(template, data, {ignoreMissing = false, transform = ({value}) => value, filters = {}} = {}) {
 	if (typeof template !== 'string') {
 		throw new TypeError(`Expected a \`string\` in the first argument, got \`${typeof template}\``);
 	}
 
-	if (typeof data !== 'object') {
-		throw new TypeError(`Expected an \`object\` or \`Array\` in the second argument, got \`${typeof data}\``);
+	const dataType = data === null ? 'null' : typeof data;
+	if (dataType !== 'object') {
+		throw new TypeError(`Expected an \`object\` or \`Array\` in the second argument, got \`${dataType}\``);
 	}
 
-	// Handle escape sequences for literal braces
-	const escapedLeftBrace = '\uE000\uE001\uE002'; // Private use characters as temporary marker
-	const escapedRightBrace = '\uE003\uE004\uE005'; // Private use characters as temporary marker
-
-	template = template.replace(/\\{/g, escapedLeftBrace);
-	template = template.replace(/\\}/g, escapedRightBrace);
-
-	const parseKeyPath = key => {
-		const segments = [];
-		let segment = '';
-
-		for (let index = 0; index < key.length; index++) {
-			if (key[index] === '\\' && key[index + 1] === '.') {
-				segment += '.';
-				index++; // Skip escaped dot
-			} else if (key[index] === '.') {
-				segments.push(segment);
-				segment = '';
-			} else {
-				segment += key[index];
-			}
+	const handleMissing = (placeholder, ErrorType, name) => {
+		if (ignoreMissing) {
+			return placeholder;
 		}
 
-		segments.push(segment);
-		return segments;
+		throw new ErrorType(name);
 	};
 
-	const replace = (placeholder, keyWithFilters) => {
+	return template.replace(templatePattern, (placeholder, escapedBrace, doubleBraced, singleBraced) => {
+		// Emit a literal brace without its escape backslash.
+		if (escapedBrace !== undefined) {
+			return escapedBrace;
+		}
+
+		const isDoubleBraced = doubleBraced !== undefined;
+		// Keep incomplete double-brace placeholders literal.
+		if (isDoubleBraced && !placeholder.endsWith('}}')) {
+			return placeholder;
+		}
+
+		const keyWithFilters = isDoubleBraced ? doubleBraced : singleBraced;
 		// Parse filters from the key (e.g., "name | capitalize | upper")
-		const parts = keyWithFilters.split('|').map(part => part.trim());
-		const key = parts[0];
-		const filterChain = parts.slice(1);
+		const [key, ...filterChain] = keyWithFilters.split('|').map(part => part.trim());
 
 		// Navigate object path
-		const segments = parseKeyPath(key);
+		// Skip escaped dots when splitting, then remove their backslashes.
 		let value = data;
-		for (const property of segments) {
-			/// value = value?.[property];
-
-			if (value) {
-				value = value[property];
-			}
+		for (const segment of key.split(unescapedDotPattern)) {
+			const property = segment.replace(escapedDotPattern, '.');
+			// Equivalent to `value = value?.[property]`, using syntax supported by Node.js 12.
+			value = value === null || value === undefined ? undefined : value[property];
 		}
 
 		// Apply filters
 		for (const filterName of filterChain) {
-			const filter = filters[filterName];
+			const filter = Object.prototype.hasOwnProperty.call(filters, filterName) ? filters[filterName] : undefined;
 
 			if (!filter) {
-				if (ignoreMissing) {
-					return placeholder;
-				}
-
-				throw new MissingFilterError(filterName);
+				return handleMissing(placeholder, MissingFilterError, filterName);
 			}
 
 			if (value !== undefined) {
@@ -88,32 +89,10 @@ export default function pupa(template, data, {ignoreMissing = false, transform =
 
 		const transformedValue = transform({value, key});
 		if (transformedValue === undefined) {
-			if (ignoreMissing) {
-				return placeholder;
-			}
-
-			throw new MissingValueError(key);
+			return handleMissing(placeholder, MissingValueError, key);
 		}
 
-		return String(transformedValue);
-	};
-
-	// ReDoS-safe regex to capture keys with optional filters
-	// Matches: {key} or {key | filter} or {key | filter1 | filter2}
-	const keyPattern = '(\\d+|[a-z$_][\\w\\-.$\\\\]*)';
-	const filterPattern = '(?:\\|\\s*[a-z$_][\\w$]*\\s*)*';
-	const keyWithFiltersPattern = `(${keyPattern}\\s*${filterPattern})`;
-
-	const doubleBraceRegex = new RegExp(`{{${keyWithFiltersPattern}}}`, 'gi');
-	const singleBraceRegex = new RegExp(`{${keyWithFiltersPattern}}`, 'gi');
-
-	template = template.replace(doubleBraceRegex, (...arguments_) => htmlEscape(replace(...arguments_)));
-
-	template = template.replace(singleBraceRegex, replace);
-
-	// Replace temporary markers with literal braces
-	template = template.replace(new RegExp(escapedLeftBrace, 'g'), '{');
-	template = template.replace(new RegExp(escapedRightBrace, 'g'), '}');
-
-	return template;
+		const text = String(transformedValue);
+		return isDoubleBraced ? htmlEscape(text) : text;
+	});
 }
